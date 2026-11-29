@@ -1,0 +1,926 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Primitives & Validation Helpers
+    // -------------------------------------------------------------------------
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 24 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function isValidClaimHash(h) {
+      return h is string && h.size() >= 32 && h.size() <= 128 && h.matches('^[a-f0-9]+$');
+    }
+
+    function isValidIsoDate(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidRole(r) {
+      return r in ['super_admin', 'manager', 'member'];
+    }
+
+    function isValidCurrency(c) {
+      return c in ['USD', 'BDT', 'INR', 'EUR'];
+    }
+
+    function isValidAuthorizedUids(uids) {
+      return uids is list
+        && uids.size() >= 1
+        && uids.size() <= 30
+        && uids[0] is string
+        && uids[0].size() >= 1
+        && uids[0].size() <= 128;
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Master Gate helpers (only for single-doc operations, NEVER inside allow list)
+    function memberUidDocPath(messId, uid) {
+      return /databases/$(database)/documents/messes/$(messId)/memberUids/$(uid);
+    }
+
+    function isMessMember(messId) {
+      return isSignedIn() && exists(memberUidDocPath(messId, request.auth.uid));
+    }
+
+    function isVerifiedMessMember(messId) {
+      return isVerifiedUser() && exists(memberUidDocPath(messId, request.auth.uid));
+    }
+
+    function getMessMemberGate(messId) {
+      return get(memberUidDocPath(messId, request.auth.uid)).data;
+    }
+
+    function isMessManager(messId) {
+      return isVerifiedMessMember(messId)
+        && getMessMemberGate(messId).role in ['super_admin', 'manager'];
+    }
+
+    function isMessSuperAdmin(messId) {
+      return isVerifiedMessMember(messId)
+        && getMessMemberGate(messId).role == 'super_admin';
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (NEVER reference resource/existing/diff here)
+    // -------------------------------------------------------------------------
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'phone', 'avatarUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && isOptionalString(data, 'email', 200)
+        && isOptionalString(data, 'phone', 32)
+        && isOptionalString(data, 'avatarUrl', 460000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserMessRef(data, userId, messId) {
+      return data.keys().hasAll(['uid', 'messId', 'inviteCode', 'houseName', 'monthLabel', 'role', 'myMemberId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'messId', 'inviteCode', 'houseName', 'monthLabel', 'role', 'myMemberId', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.messId is string
+        && data.messId == messId
+        && isValidInviteCode(data.inviteCode)
+        && data.houseName is string
+        && data.houseName.size() >= 2
+        && data.houseName.size() <= 60
+        && data.monthLabel is string
+        && data.monthLabel.size() >= 2
+        && data.monthLabel.size() <= 40
+        && isValidRole(data.role)
+        && data.myMemberId is string
+        && isValidId(data.myMemberId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessInvite(data, inviteCode) {
+      return data.keys().hasAll(['inviteCode', 'messId', 'houseName', 'monthLabel', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['inviteCode', 'messId', 'houseName', 'monthLabel', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidInviteCode(data.inviteCode)
+        && data.inviteCode == inviteCode
+        && data.messId is string
+        && isValidId(data.messId)
+        && data.houseName is string
+        && data.houseName.size() >= 2
+        && data.houseName.size() <= 60
+        && data.monthLabel is string
+        && data.monthLabel.size() >= 2
+        && data.monthLabel.size() <= 40
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClaimToken(data, claimHash) {
+      return data.keys().hasAll(['claimHash', 'messId', 'inviteCode', 'memberId', 'role', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['claimHash', 'messId', 'inviteCode', 'memberId', 'role', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidClaimHash(data.claimHash)
+        && data.claimHash == claimHash
+        && data.messId is string
+        && isValidId(data.messId)
+        && isValidInviteCode(data.inviteCode)
+        && data.memberId is string
+        && isValidId(data.memberId)
+        && isValidRole(data.role)
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessWorkspace(data) {
+      return data.keys().hasAll([
+          'inviteCode', 'houseName', 'monthLabel', 'currency', 'selectedDate',
+          'createdByUid', 'authorizedUids', 'memberSeq', 'mealSeq',
+          'completedDateSeq', 'expenseSeq', 'depositSeq', 'chatSeq',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'inviteCode', 'houseName', 'monthLabel', 'currency', 'selectedDate',
+          'createdByUid', 'authorizedUids', 'memberSeq', 'mealSeq',
+          'completedDateSeq', 'expenseSeq', 'depositSeq', 'fixedBillSeq', 'chatSeq',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidInviteCode(data.inviteCode)
+        && data.houseName is string
+        && data.houseName.size() >= 2
+        && data.houseName.size() <= 60
+        && data.monthLabel is string
+        && data.monthLabel.size() >= 2
+        && data.monthLabel.size() <= 40
+        && isValidCurrency(data.currency)
+        && isValidIsoDate(data.selectedDate)
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.memberSeq is int && data.memberSeq >= 1 && data.memberSeq <= 100
+        && data.mealSeq is int && data.mealSeq >= 0 && data.mealSeq <= 100000
+        && data.completedDateSeq is int && data.completedDateSeq >= 0 && data.completedDateSeq <= 10000
+        && data.expenseSeq is int && data.expenseSeq >= 0 && data.expenseSeq <= 100000
+        && data.depositSeq is int && data.depositSeq >= 0 && data.depositSeq <= 100000
+        && (!('fixedBillSeq' in data) || (data.fixedBillSeq is int && data.fixedBillSeq >= 0 && data.fixedBillSeq <= 100000))
+        && data.chatSeq is int && data.chatSeq >= 0 && data.chatSeq <= 500000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMemberUid(data, messId, uid) {
+      return data.keys().hasAll(['uid', 'messId', 'inviteCode', 'memberId', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'messId', 'inviteCode', 'memberId', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == uid
+        && data.messId is string
+        && data.messId == messId
+        && isValidInviteCode(data.inviteCode)
+        && data.memberId is string
+        && data.memberId.size() <= 64
+        && (data.memberId == '' || isValidId(data.memberId))
+        && isValidRole(data.role)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMessMember(data, messId) {
+      return data.keys().hasAll(['messId', 'uid', 'name', 'room', 'role', 'active', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'uid', 'name', 'room', 'role', 'avatarUrl', 'active', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && data.uid is string
+        && data.uid.size() <= 128
+        && (data.uid == '' || isValidId(data.uid))
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.room is string
+        && data.room.size() >= 1
+        && data.room.size() <= 40
+        && isValidRole(data.role)
+        && isOptionalString(data, 'avatarUrl', 460000)
+        && data.active is bool
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDailyMealDoc(data, messId) {
+      return data.keys().hasAll(['messId', 'date', 'memberId', 'breakfast', 'lunch', 'dinner', 'guests', 'updatedByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'date', 'memberId', 'breakfast', 'lunch', 'dinner', 'guests', 'updatedByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && isValidIsoDate(data.date)
+        && data.memberId is string
+        && isValidId(data.memberId)
+        && data.breakfast is int && data.breakfast >= 0 && data.breakfast <= 10
+        && data.lunch is int && data.lunch >= 0 && data.lunch <= 10
+        && data.dinner is int && data.dinner >= 0 && data.dinner <= 10
+        && data.guests is int && data.guests >= 0 && data.guests <= 10
+        && data.updatedByUid is string
+        && isValidId(data.updatedByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCompletedDateDoc(data, messId) {
+      return data.keys().hasAll(['messId', 'date', 'completedByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'date', 'completedByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && isValidIsoDate(data.date)
+        && data.completedByUid is string
+        && isValidId(data.completedByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpenseDoc(data, messId) {
+      return data.keys().hasAll([
+          'messId', 'date', 'description', 'amount', 'category',
+          'paidByMemberId', 'source', 'status', 'deleteRequested',
+          'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'messId', 'date', 'description', 'amount', 'category',
+          'paidByMemberId', 'source', 'status', 'receiptUrl', 'deleteRequested',
+          'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'
+        ])
+        && data.messId is string
+        && data.messId == messId
+        && isValidIsoDate(data.date)
+        && data.description is string
+        && data.description.size() >= 2
+        && data.description.size() <= 300
+        && data.amount is number
+        && data.amount > 0
+        && data.amount <= 10000000
+        && data.category in ['produce', 'protein', 'pantry', 'utilities']
+        && data.paidByMemberId is string
+        && isValidId(data.paidByMemberId)
+        && data.source in ['pool', 'personal']
+        && data.status in ['approved', 'pending']
+        && isOptionalString(data, 'receiptUrl', 660000)
+        && data.deleteRequested is bool
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDepositDoc(data, messId) {
+      return data.keys().hasAll(['messId', 'date', 'memberId', 'amount', 'method', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'date', 'memberId', 'amount', 'method', 'note', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && isValidIsoDate(data.date)
+        && data.memberId is string
+        && isValidId(data.memberId)
+        && data.amount is number
+        && data.amount > 0
+        && data.amount <= 10000000
+        && data.method in ['cash', 'bank', 'wallet']
+        && isOptionalString(data, 'note', 200)
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFixedBillDoc(data, messId) {
+      return data.keys().hasAll(['messId', 'date', 'memberId', 'billType', 'amount', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'date', 'memberId', 'billType', 'amount', 'note', 'paid', 'paymentMethod', 'paidDate', 'paidByUid', 'createdByUid', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && isValidIsoDate(data.date)
+        && data.memberId is string
+        && isValidId(data.memberId)
+        && data.billType in ['seat_rent', 'service_charge', 'khala_bill']
+        && data.amount is number
+        && data.amount > 0
+        && data.amount <= 10000000
+        && isOptionalString(data, 'note', 200)
+        && (!('paid' in data) || data.paid is bool)
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod in ['cash', 'online']))
+        && (!('paidDate' in data) || isValidIsoDate(data.paidDate))
+        && isOptionalString(data, 'paidByUid', 128)
+        && (!('paidByUid' in data) || isValidId(data.paidByUid))
+        && data.createdByUid is string
+        && isValidId(data.createdByUid)
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessageDoc(data, messId) {
+      return data.keys().hasAll(['messId', 'senderMemberId', 'senderUid', 'body', 'sentAt', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['messId', 'senderMemberId', 'senderUid', 'body', 'imageUrl', 'replyToMessageId', 'sentAt', 'authorizedUids', 'createdAt', 'updatedAt'])
+        && data.messId is string
+        && data.messId == messId
+        && data.senderMemberId is string
+        && isValidId(data.senderMemberId)
+        && data.senderUid is string
+        && isValidId(data.senderUid)
+        && data.body is string
+        && data.body.size() <= 2000
+        && isOptionalString(data, 'imageUrl', 660000)
+        && isOptionalString(data, 'replyToMessageId', 128)
+        && (data.body.size() > 0 || ('imageUrl' in data && data.imageUrl.size() > 0))
+        && data.sentAt is string
+        && data.sentAt.size() >= 10
+        && data.sentAt.size() <= 40
+        && isValidAuthorizedUids(data.authorizedUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Connection Probe Doc (read-only)
+    // -------------------------------------------------------------------------
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // -------------------------------------------------------------------------
+    // User Private Profile (PII Isolated) & Personal Mess Index
+    // -------------------------------------------------------------------------
+    match /users/{userId}/private/{docId} {
+      allow get: if isOwner(userId) && isValidId(docId) && docId == 'info';
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(docId)
+        && docId == 'info'
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(docId)
+        && docId == 'info'
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'phone', 'avatarUrl', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/messRefs/{messId} {
+      allow get: if isOwner(userId) && isValidId(messId);
+      allow list: if isSignedIn() && userId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(messId)
+        && isValidUserMessRef(incoming(), userId, messId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberUidDocPath(messId, userId));
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(messId)
+        && isValidUserMessRef(incoming(), userId, messId)
+        && incoming().uid == existing().uid
+        && incoming().messId == existing().messId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isMessMember(messId)
+        && incoming().role == getMessMemberGate(messId).role
+        && incoming().diff(existing()).affectedKeys().hasOnly(['houseName', 'monthLabel', 'role', 'myMemberId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Mess Invite Lookup & Claim Tokens (No List Enumeration)
+    // -------------------------------------------------------------------------
+    match /messInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode) && isValidInviteCode(inviteCode);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(inviteCode)
+        && isValidMessInvite(incoming(), inviteCode)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/messes/$(incoming().messId));
+      allow update, delete: if false;
+    }
+
+    match /claimTokens/{claimHash} {
+      allow get: if isSignedIn() && isValidId(claimHash) && isValidClaimHash(claimHash);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(claimHash)
+        && isValidClaimToken(incoming(), claimHash)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isMessManager(incoming().messId)
+        && (incoming().role == 'member' || isMessSuperAdmin(incoming().messId));
+      allow update: if false;
+      allow delete: if isVerifiedUser()
+        && isValidId(claimHash)
+        && (isMessMember(existing().messId) || existing().createdByUid == request.auth.uid);
+    }
+
+    // -------------------------------------------------------------------------
+    // Master Mess Workspace & Subcollections
+    // -------------------------------------------------------------------------
+    match /messes/{messId} {
+      allow get: if isValidId(messId) && isMessMember(messId);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidId(messId)
+        && isValidMessWorkspace(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().authorizedUids.size() == 1
+        && incoming().authorizedUids[0] == request.auth.uid
+        && incoming().memberSeq == 1
+        && incoming().mealSeq == 0
+        && incoming().completedDateSeq == 0
+        && incoming().expenseSeq == 0
+        && incoming().depositSeq == 0
+        && (!('fixedBillSeq' in incoming()) || incoming().fixedBillSeq == 0)
+        && incoming().chatSeq == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(memberUidDocPath(messId, request.auth.uid))
+        && existsAfter(/databases/$(database)/documents/messInvites/$(incoming().inviteCode));
+
+      allow update: if isVerifiedUser()
+        && isValidId(messId)
+        && isValidMessWorkspace(incoming())
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().currency == existing().currency
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerifiedMessMember(messId)
+        && (
+          // Action: Update selected calendar date
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['selectedDate', 'updatedAt'])
+          ) ||
+          // Action: Member self-join registers their UID and allocates memberSeq
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberSeq', 'authorizedUids', 'updatedAt'])
+            && incoming().memberSeq == existing().memberSeq + 1
+            && request.auth.uid in incoming().authorizedUids
+            && incoming().authorizedUids.hasAll(existing().authorizedUids)
+          ) ||
+          // Action: Member claims pre-added seat and adds their UID to authorizedUids
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+            && request.auth.uid in incoming().authorizedUids
+            && incoming().authorizedUids.hasAll(existing().authorizedUids)
+          ) ||
+          // Action: Manager adds a new member slot
+          (
+            isMessManager(messId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['memberSeq', 'updatedAt'])
+            && incoming().memberSeq == existing().memberSeq + 1
+          ) ||
+          // Action: Increment expense sequence
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['expenseSeq', 'updatedAt'])
+            && incoming().expenseSeq == existing().expenseSeq + 1
+          ) ||
+          // Action: Manager increments deposit sequence
+          (
+            isMessManager(messId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['depositSeq', 'updatedAt'])
+            && incoming().depositSeq == existing().depositSeq + 1
+          ) ||
+          // Action: Manager increments fixed bill sequence
+          (
+            isMessManager(messId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fixedBillSeq', 'updatedAt'])
+            && incoming().fixedBillSeq is int
+            && (
+              (!('fixedBillSeq' in existing()) && incoming().fixedBillSeq >= 1 && incoming().fixedBillSeq <= 100) ||
+              (('fixedBillSeq' in existing()) && incoming().fixedBillSeq > existing().fixedBillSeq && incoming().fixedBillSeq <= existing().fixedBillSeq + 100)
+            )
+          ) ||
+          // Action: Manager increments meal / completion sequences
+          (
+            isMessManager(messId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mealSeq', 'completedDateSeq', 'updatedAt'])
+            && incoming().mealSeq >= existing().mealSeq
+            && incoming().completedDateSeq >= existing().completedDateSeq
+          ) ||
+          // Action: Increment chat sequence (single message or batch restore)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['chatSeq', 'updatedAt'])
+            && incoming().chatSeq > existing().chatSeq
+            && incoming().chatSeq <= existing().chatSeq + 500
+          )
+        );
+
+      allow delete: if false;
+
+      // Authoritative Membership & Role Gate
+      match /memberUids/{uid} {
+        allow get: if isValidId(messId) && isValidId(uid) && (isOwner(uid) || isMessMember(messId));
+        allow list: if false;
+        allow create: if isVerifiedOwner(uid)
+          && isValidId(messId)
+          && isValidId(uid)
+          && isValidMemberUid(incoming(), messId, uid)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Creator establishing new mess as super_admin
+            (
+              incoming().role == 'super_admin'
+              && incoming().memberId == 'mem_1'
+              && existsAfter(/databases/$(database)/documents/messes/$(messId))
+              && getAfter(/databases/$(database)/documents/messes/$(messId)).data.createdByUid == uid
+              && incoming().inviteCode == getAfter(/databases/$(database)/documents/messes/$(messId)).data.inviteCode
+            ) ||
+            // New member joining existing mess with matching inviteCode (strictly member role)
+            (
+              incoming().role == 'member'
+              && incoming().memberId == ''
+              && exists(/databases/$(database)/documents/messes/$(messId))
+              && incoming().inviteCode == get(/databases/$(database)/documents/messes/$(messId)).data.inviteCode
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(messId)
+          && isValidId(uid)
+          && isValidMemberUid(incoming(), messId, uid)
+          && incoming().uid == existing().uid
+          && incoming().messId == existing().messId
+          && incoming().inviteCode == existing().inviteCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Member binds their allocated memberId once
+            (
+              isVerifiedOwner(uid)
+              && existing().memberId == ''
+              && incoming().memberId != ''
+              && incoming().diff(existing()).affectedKeys().hasOnly(['memberId', 'updatedAt'])
+            ) ||
+            // Action: Super Admin updates a housemate's role
+            (
+              isMessSuperAdmin(messId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            )
+          );
+        allow delete: if false;
+      }
+
+      // Housemates Roster
+      match /members/{memberId} {
+        allow get: if isValidId(messId) && isValidId(memberId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isVerifiedUser()
+          && isValidId(messId)
+          && isValidId(memberId)
+          && isValidMessMember(incoming(), messId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Creator's initial super_admin profile
+            (
+              incoming().uid == request.auth.uid
+              && incoming().role == 'super_admin'
+              && existsAfter(memberUidDocPath(messId, request.auth.uid))
+              && getAfter(/databases/$(database)/documents/messes/$(messId)).data.createdByUid == request.auth.uid
+            ) ||
+            // Verified self-join creating own member row
+            (
+              isVerifiedMessMember(messId)
+              && incoming().uid == request.auth.uid
+              && incoming().role == 'member'
+              && request.auth.uid in incoming().authorizedUids
+            ) ||
+            // Manager pre-adding a housemate
+            (
+              isMessManager(messId)
+              && incoming().uid == ''
+              && (incoming().role == 'member' || isMessSuperAdmin(messId))
+            )
+          );
+        allow update: if isVerifiedUser()
+          && isValidId(messId)
+          && isValidId(memberId)
+          && isValidMessMember(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isVerifiedMessMember(messId)
+          && (
+            // Action: Member updates own avatar or display name
+            (
+              existing().uid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarUrl', 'updatedAt'])
+            ) ||
+            // Action: Verified user claims an unclaimed pre-added member seat
+            (
+              existing().uid == ''
+              && incoming().uid == request.auth.uid
+              && request.auth.uid in incoming().authorizedUids
+              && incoming().authorizedUids.hasAll(existing().authorizedUids)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'avatarUrl', 'authorizedUids', 'updatedAt'])
+            ) ||
+            // Action: Super Admin updates role
+            (
+              isMessSuperAdmin(messId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            ) ||
+            // Action: Manager toggles active status (only super_admin can pause a super_admin)
+            (
+              isMessManager(messId)
+              && (existing().role != 'super_admin' || isMessSuperAdmin(messId))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+            ) ||
+            // Action: Sync authorizedUids when a new member joins
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+              && request.auth.uid in incoming().authorizedUids
+              && incoming().authorizedUids.hasAll(existing().authorizedUids)
+            )
+          );
+        allow delete: if false;
+      }
+
+      // Daily Meals
+      match /meals/{mealId} {
+        allow get: if isValidId(messId) && isValidId(mealId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(mealId)
+          && isMessManager(messId)
+          && isValidDailyMealDoc(incoming(), messId)
+          && incoming().updatedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(messId)
+          && isValidId(mealId)
+          && isVerifiedMessMember(messId)
+          && isValidDailyMealDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().date == existing().date
+          && incoming().memberId == existing().memberId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isMessManager(messId)
+              && incoming().updatedByUid == request.auth.uid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['breakfast', 'lunch', 'dinner', 'guests', 'updatedByUid', 'authorizedUids', 'updatedAt'])
+            ) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+              && request.auth.uid in incoming().authorizedUids
+              && incoming().authorizedUids.hasAll(existing().authorizedUids)
+            )
+          );
+        allow delete: if isValidId(messId) && isValidId(mealId) && isMessManager(messId);
+      }
+
+      // Meal Day Completion Markers
+      match /completedDates/{compId} {
+        allow get: if isValidId(messId) && isValidId(compId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(compId)
+          && isMessManager(messId)
+          && isValidCompletedDateDoc(incoming(), messId)
+          && incoming().completedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(messId)
+          && isValidId(compId)
+          && isVerifiedMessMember(messId)
+          && isValidCompletedDateDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().date == existing().date
+          && incoming().completedByUid == existing().completedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+          && request.auth.uid in incoming().authorizedUids
+          && incoming().authorizedUids.hasAll(existing().authorizedUids);
+        allow delete: if isValidId(messId) && isValidId(compId) && isMessManager(messId);
+      }
+
+      // Bazar & Utility Expenses
+      match /expenses/{expenseId} {
+        allow get: if isValidId(messId) && isValidId(expenseId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(expenseId)
+          && isVerifiedMessMember(messId)
+          && isValidExpenseDoc(incoming(), messId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().deleteRequested == false
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            isMessManager(messId) ||
+            (
+              incoming().paidByMemberId == getMessMemberGate(messId).memberId
+              && (incoming().source == 'personal' || incoming().status == 'pending')
+            )
+          );
+        allow update: if isValidId(messId)
+          && isValidId(expenseId)
+          && isVerifiedMessMember(messId)
+          && isValidExpenseDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Manager approves pending expense
+            (
+              isMessManager(messId)
+              && existing().status == 'pending'
+              && incoming().status == 'approved'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            ) ||
+            // Action: Expense owner requests deletion
+            (
+              existing().paidByMemberId == getMessMemberGate(messId).memberId
+              && existing().deleteRequested == false
+              && incoming().deleteRequested == true
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deleteRequested', 'updatedAt'])
+            ) ||
+            // Action: Manager rejects delete request
+            (
+              isMessManager(messId)
+              && existing().deleteRequested == true
+              && incoming().deleteRequested == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deleteRequested', 'updatedAt'])
+            ) ||
+            // Action: Prune expired 2-month-old bazar receipt photo (amount intact)
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['receiptUrl', 'updatedAt'])
+              && !('receiptUrl' in incoming())
+            ) ||
+            // Action: Sync authorizedUids when a new member joins
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+              && request.auth.uid in incoming().authorizedUids
+              && incoming().authorizedUids.hasAll(existing().authorizedUids)
+            )
+          );
+        allow delete: if isValidId(messId) && isValidId(expenseId) && isMessManager(messId);
+      }
+
+      // Member Pool Deposits
+      match /deposits/{depositId} {
+        allow get: if isValidId(messId) && isValidId(depositId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(depositId)
+          && isMessManager(messId)
+          && isValidDepositDoc(incoming(), messId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(messId)
+          && isValidId(depositId)
+          && isVerifiedMessMember(messId)
+          && isValidDepositDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+          && request.auth.uid in incoming().authorizedUids
+          && incoming().authorizedUids.hasAll(existing().authorizedUids);
+        allow delete: if isValidId(messId) && isValidId(depositId) && isMessManager(messId);
+      }
+
+      // Member Monthly Fixed Bills (Seat Rent, Service Charge, Khala Bill)
+      // Only Super Admin creates/deletes bills; Admin (Manager) and Super Admin can mark payment status & Cash/Online method
+      match /fixedBills/{billId} {
+        allow get: if isValidId(messId) && isValidId(billId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(billId)
+          && isMessSuperAdmin(messId)
+          && isValidFixedBillDoc(incoming(), messId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(messId)
+          && isValidId(billId)
+          && isVerifiedMessMember(messId)
+          && isValidFixedBillDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().date == existing().date
+          && incoming().memberId == existing().memberId
+          && incoming().billType == existing().billType
+          && incoming().amount == existing().amount
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            (
+              isMessManager(messId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['paid', 'paymentMethod', 'paidDate', 'paidByUid', 'note', 'updatedAt'])
+            ) || (
+              incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+              && request.auth.uid in incoming().authorizedUids
+              && incoming().authorizedUids.hasAll(existing().authorizedUids)
+            )
+          );
+        allow delete: if isValidId(messId) && isValidId(billId) && isMessSuperAdmin(messId);
+      }
+
+      // Real-Time Mess Group Chat
+      match /chatMessages/{messageId} {
+        allow get: if isValidId(messId) && isValidId(messageId) && isMessMember(messId);
+        allow list: if isSignedIn() && request.auth.uid in resource.data.authorizedUids;
+        allow create: if isValidId(messId)
+          && isValidId(messageId)
+          && isVerifiedMessMember(messId)
+          && isValidChatMessageDoc(incoming(), messId)
+          && incoming().senderUid == request.auth.uid
+          && (
+            incoming().senderMemberId == getMessMemberGate(messId).memberId ||
+            (
+              isMessManager(messId)
+              && exists(/databases/$(database)/documents/messes/$(messId)/members/$(incoming().senderMemberId))
+            )
+          )
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(messId)
+          && isValidId(messageId)
+          && isVerifiedMessMember(messId)
+          && isValidChatMessageDoc(incoming(), messId)
+          && incoming().messId == existing().messId
+          && incoming().senderUid == existing().senderUid
+          && incoming().senderMemberId == existing().senderMemberId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'updatedAt'])
+          && request.auth.uid in incoming().authorizedUids
+          && incoming().authorizedUids.hasAll(existing().authorizedUids);
+        allow delete: if isValidId(messId)
+          && isValidId(messageId)
+          && isVerifiedMessMember(messId)
+          && (existing().senderUid == request.auth.uid || isMessSuperAdmin(messId));
+      }
+    }
+  }
+}

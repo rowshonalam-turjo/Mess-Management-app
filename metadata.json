@@ -1,0 +1,8 @@
+{
+  "name": "MessLedger",
+  "description": "Shared mess and communal meal management ledger with live meal counters, grocery expense tracking, and member balance settlement.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

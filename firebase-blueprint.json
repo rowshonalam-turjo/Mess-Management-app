@@ -1,0 +1,783 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private PII profile for an authenticated user (email, phone), strictly owner-only.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 460000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "name", "createdAt", "updatedAt"]
+    },
+    "UserMessRef": {
+      "title": "UserMessRef",
+      "description": "Index entry linking an authenticated user to a mess workspace they belong to.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "houseName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "monthLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "manager", "member"]
+        },
+        "myMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "messId", "inviteCode", "houseName", "monthLabel", "role", "myMemberId", "createdAt", "updatedAt"]
+    },
+    "MessInvite": {
+      "title": "MessInvite",
+      "description": "Lookup document mapping a unique invite code (e.g. MESS-7K3P9Q) to its messId without exposing PII.",
+      "type": "object",
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "houseName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "monthLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["inviteCode", "messId", "houseName", "monthLabel", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ClaimToken": {
+      "title": "ClaimToken",
+      "description": "Hashed invite claim token (SHA-256 of normalized email or phone) allowing pre-added members to auto-join without storing raw PII publicly.",
+      "type": "object",
+      "properties": {
+        "claimHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128,
+          "pattern": "^[a-f0-9]+$"
+        },
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "manager", "member"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["claimHash", "messId", "inviteCode", "memberId", "role", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "MessWorkspace": {
+      "title": "MessWorkspace",
+      "description": "Master mess house workspace document holding metadata, selected date, atomic sequence counters, and bounded authorizedUids.",
+      "type": "object",
+      "properties": {
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "houseName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "monthLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "BDT", "INR", "EUR"]
+        },
+        "selectedDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array",
+          "description": "Bounded ACL list of authenticated member UIDs (max 30)."
+        },
+        "memberSeq": {
+          "type": "integer"
+        },
+        "mealSeq": {
+          "type": "integer"
+        },
+        "completedDateSeq": {
+          "type": "integer"
+        },
+        "expenseSeq": {
+          "type": "integer"
+        },
+        "depositSeq": {
+          "type": "integer"
+        },
+        "fixedBillSeq": {
+          "type": "integer"
+        },
+        "chatSeq": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteCode",
+        "houseName",
+        "monthLabel",
+        "currency",
+        "selectedDate",
+        "createdByUid",
+        "authorizedUids",
+        "memberSeq",
+        "mealSeq",
+        "completedDateSeq",
+        "expenseSeq",
+        "depositSeq",
+        "chatSeq",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MessMemberUid": {
+      "title": "MessMemberUid",
+      "description": "Authoritative RBAC membership gate linking a Firebase Auth UID to a role and memberId inside a mess.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "memberId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "manager", "member"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "messId", "inviteCode", "memberId", "role", "createdAt", "updatedAt"]
+    },
+    "MessMember": {
+      "title": "MessMember",
+      "description": "Housemate roster profile inside a mess (no raw email/phone PII).",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "room": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "role": {
+          "type": "string",
+          "enum": ["super_admin", "manager", "member"]
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 460000
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "uid", "name", "room", "role", "active", "createdByUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "DailyMealDoc": {
+      "title": "DailyMealDoc",
+      "description": "Per-member meal counts for a single ISO date.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "breakfast": {
+          "type": "integer"
+        },
+        "lunch": {
+          "type": "integer"
+        },
+        "dinner": {
+          "type": "integer"
+        },
+        "guests": {
+          "type": "integer"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "date", "memberId", "breakfast", "lunch", "dinner", "guests", "updatedByUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "CompletedDateDoc": {
+      "title": "CompletedDateDoc",
+      "description": "Marker document indicating a manager finalized meal counts for a given date.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "completedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "date", "completedByUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "ExpenseDoc": {
+      "title": "ExpenseDoc",
+      "description": "Bazar or utility expense entry inside a mess.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "description": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 300
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["produce", "protein", "pantry", "utilities"]
+        },
+        "paidByMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "source": {
+          "type": "string",
+          "enum": ["pool", "personal"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["approved", "pending"]
+        },
+        "receiptUrl": {
+          "type": "string",
+          "maxLength": 660000
+        },
+        "deleteRequested": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messId",
+        "date",
+        "description",
+        "amount",
+        "category",
+        "paidByMemberId",
+        "source",
+        "status",
+        "deleteRequested",
+        "createdByUid",
+        "authorizedUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DepositDoc": {
+      "title": "DepositDoc",
+      "description": "Pool deposit entry contributed by a housemate.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "amount": {
+          "type": "number"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["cash", "bank", "wallet"]
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "date", "memberId", "amount", "method", "createdByUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "FixedBillDoc": {
+      "title": "FixedBillDoc",
+      "description": "Monthly fixed charge (Seat Rent, Service Charge, Khala Bill) assigned to a selected housemate by an admin or super admin.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "billType": {
+          "type": "string",
+          "enum": ["seat_rent", "service_charge", "khala_bill"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "paid": {
+          "type": "boolean"
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "online"]
+        },
+        "paidDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "maxLength": 10
+        },
+        "paidByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "date", "memberId", "billType", "amount", "createdByUid", "authorizedUids", "createdAt", "updatedAt"]
+    },
+    "ChatMessageDoc": {
+      "title": "ChatMessageDoc",
+      "description": "Group chat message inside a mess.",
+      "type": "object",
+      "properties": {
+        "messId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "body": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "imageUrl": {
+          "type": "string",
+          "maxLength": 660000
+        },
+        "replyToMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sentAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 40
+        },
+        "authorizedUids": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["messId", "senderMemberId", "senderUid", "body", "sentAt", "authorizedUids", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Owner-only private user PII (email, phone) and profile."
+    },
+    "/users/{userId}/messRefs/{messId}": {
+      "schema": { "$ref": "#/entities/UserMessRef" },
+      "description": "Owner-only list of mess workspaces the user belongs to."
+    },
+    "/messInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/MessInvite" },
+      "description": "Invite code lookup documents (get-only, no listing)."
+    },
+    "/claimTokens/{claimHash}": {
+      "schema": { "$ref": "#/entities/ClaimToken" },
+      "description": "Hashed invite claim lookup documents (get-only, no listing, no raw PII)."
+    },
+    "/messes/{messId}": {
+      "schema": { "$ref": "#/entities/MessWorkspace" },
+      "description": "Master mess workspace configuration, selectedDate, and atomic sequence counters."
+    },
+    "/messes/{messId}/memberUids/{uid}": {
+      "schema": { "$ref": "#/entities/MessMemberUid" },
+      "description": "Authoritative RBAC membership gate per authenticated user in a mess."
+    },
+    "/messes/{messId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MessMember" },
+      "description": "Housemate roster entries for the mess."
+    },
+    "/messes/{messId}/meals/{mealId}": {
+      "schema": { "$ref": "#/entities/DailyMealDoc" },
+      "description": "Daily per-member meal entries for the mess."
+    },
+    "/messes/{messId}/completedDates/{compId}": {
+      "schema": { "$ref": "#/entities/CompletedDateDoc" },
+      "description": "Completed meal day markers."
+    },
+    "/messes/{messId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseDoc" },
+      "description": "Bazar and utility expense records."
+    },
+    "/messes/{messId}/deposits/{depositId}": {
+      "schema": { "$ref": "#/entities/DepositDoc" },
+      "description": "Pool deposit records."
+    },
+    "/messes/{messId}/fixedBills/{billId}": {
+      "schema": { "$ref": "#/entities/FixedBillDoc" },
+      "description": "Monthly fixed bills (seat rent, service charge, khala bill) assigned to selected mess members."
+    },
+    "/messes/{messId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageDoc" },
+      "description": "Real-time mess group chat messages."
+    }
+  }
+}
