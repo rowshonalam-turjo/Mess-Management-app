@@ -235,7 +235,18 @@ export default function App() {
         pendingProfileRef.current.name || pendingProfileRef.current.phone
           ? { ...pendingProfileRef.current }
           : undefined;
-      const syncedAccount = await syncAuthAccount(firebaseUser, pending);
+      let syncedAccount: UserAccount;
+      try {
+        syncedAccount = await syncAuthAccount(firebaseUser, pending);
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message.toLowerCase() : '';
+        if (msg.includes('permission-denied') || msg.includes('insufficient permissions')) {
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+          syncedAccount = await syncAuthAccount(firebaseUser, pending);
+        } else {
+          throw firstErr;
+        }
+      }
       pendingProfileRef.current = { name: '', phone: '' };
       setAccount(syncedAccount);
 

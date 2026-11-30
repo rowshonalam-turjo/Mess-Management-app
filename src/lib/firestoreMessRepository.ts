@@ -333,9 +333,13 @@ async function tryClaimPreAddedSeatByHash(
       }
 
       if (existingMemberUid === '') {
-        const nextMemberAuthorized = Array.isArray(memberData.authorizedUids)
-          ? Array.from(new Set([...(memberData.authorizedUids as string[]), account.uid])).slice(0, 30)
-          : [account.uid];
+        const currentMemberAuth = Array.isArray(memberData.authorizedUids)
+          ? (memberData.authorizedUids as string[])
+          : [];
+        if (!currentMemberAuth.includes(account.uid) && currentMemberAuth.length >= 30) {
+          return;
+        }
+        const nextMemberAuthorized = Array.from(new Set([...currentMemberAuth, account.uid]));
         const memberPatch: Record<string, unknown> = {
           uid: account.uid,
           authorizedUids: nextMemberAuthorized,
@@ -356,12 +360,13 @@ async function tryClaimPreAddedSeatByHash(
         });
       }
 
-      const nextMessAuthorized = Array.isArray(messData.authorizedUids)
-        ? Array.from(new Set([...messData.authorizedUids, account.uid])).slice(0, 30)
-        : [account.uid];
-      if (!messData.authorizedUids?.includes(account.uid)) {
+      const currentMessAuth = Array.isArray(messData.authorizedUids) ? messData.authorizedUids : [];
+      if (!currentMessAuth.includes(account.uid)) {
+        if (currentMessAuth.length >= 30) {
+          return;
+        }
         tx.update(messRef, {
-          authorizedUids: nextMessAuthorized,
+          authorizedUids: Array.from(new Set([...currentMessAuth, account.uid])),
           updatedAt: serverTimestamp(),
         });
       }
@@ -477,14 +482,22 @@ export async function syncAuthAccount(
     handleFirestoreError(err, OperationType.WRITE, infoPath);
   }
 
-  // Claim any pre-added invitations matching verified email or phone
+  // Claim any pre-added invitations matching verified email or phone (non-fatal if stale/full)
   if (account.email && user.emailVerified) {
-    const emailHash = await computeClaimHash('email', account.email);
-    await tryClaimPreAddedSeatByHash(account, emailHash);
+    try {
+      const emailHash = await computeClaimHash('email', account.email);
+      await tryClaimPreAddedSeatByHash(account, emailHash);
+    } catch {
+      // Do not block sign-in if an old or invalid claim token fails
+    }
   }
   if (account.phone) {
-    const phoneHash = await computeClaimHash('phone', account.phone);
-    await tryClaimPreAddedSeatByHash(account, phoneHash);
+    try {
+      const phoneHash = await computeClaimHash('phone', account.phone);
+      await tryClaimPreAddedSeatByHash(account, phoneHash);
+    } catch {
+      // Do not block sign-in if an old or invalid claim token fails
+    }
   }
 
   return account;

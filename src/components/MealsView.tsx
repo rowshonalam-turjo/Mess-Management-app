@@ -8,7 +8,8 @@ import type {
   MemberSummary,
 } from '../types/mess';
 import {
-  applyWholeDayMealCount,
+  applyDraftDayTotalsToMeals,
+  buildMergedDayMealEntries,
   calculateDailyTotals,
   canManageMess,
   formatCurrency,
@@ -55,7 +56,12 @@ export function MealsView({
   onToggleDayComplete,
 }: MealsViewProps) {
   const [calendarOpen, setCalendarOpen] = useState(false);
-  const activeMembers = members.filter((m) => m.active);
+  const [draftState, setDraftState] = useState<{
+    date: string;
+    totals: Record<string, number>;
+  }>({ date: selectedDate, totals: {} });
+
+  const activeMembers = useMemo(() => members.filter((m) => m.active), [members]);
   const isAdmin = canManageMess(activeMember.role);
   const isCompleted = completedDates.includes(selectedDate);
 
@@ -64,52 +70,94 @@ export function MealsView({
     [summaries],
   );
 
-  const activeMemberIds = new Set(activeMembers.map((m) => m.id));
-  const mealCountByDate = meals.reduce<Record<string, number>>((acc, entry) => {
-    if (!activeMemberIds.has(entry.memberId)) return acc;
-    acc[entry.date] = (acc[entry.date] ?? 0) + getEntryMealTotal(entry);
-    return acc;
-  }, {});
+  const draftTotals = useMemo(
+    () => (draftState.date === selectedDate ? draftState.totals : {}),
+    [draftState, selectedDate],
+  );
 
-  const dailyTotals = calculateDailyTotals(selectedDate, meals, members);
-
-  const getEntry = (memberId: string): DailyMealEntry => {
-    return (
-      meals.find((m) => m.date === selectedDate && m.memberId === memberId) ?? {
-        date: selectedDate,
-        memberId,
-        breakfast: 0,
-        lunch: 0,
-        dinner: 0,
-        guests: 0,
+  const savedEntryByMemberId = useMemo(() => {
+    const map = new Map<string, DailyMealEntry>();
+    for (const entry of meals) {
+      if (entry.date === selectedDate) {
+        map.set(entry.memberId, entry);
       }
-    );
-  };
+    }
+    return map;
+  }, [meals, selectedDate]);
+
+  const hasUnsavedChanges = useMemo(
+    () =>
+      Object.entries(draftTotals).some(([memberId, nextTotal]) => {
+        const saved = savedEntryByMemberId.get(memberId);
+        const savedTotal = saved ? getEntryMealTotal(saved) : 0;
+        return nextTotal !== savedTotal;
+      }),
+    [draftTotals, savedEntryByMemberId],
+  );
+
+  const effectiveMeals = useMemo(
+    () => applyDraftDayTotalsToMeals(selectedDate, members, meals, draftTotals),
+    [selectedDate, members, meals, draftTotals],
+  );
+
+  const mealCountByDate = useMemo(() => {
+    const activeMemberIds = new Set(activeMembers.map((m) => m.id));
+    return effectiveMeals.reduce<Record<string, number>>((acc, entry) => {
+      if (!activeMemberIds.has(entry.memberId)) return acc;
+      acc[entry.date] = (acc[entry.date] ?? 0) + getEntryMealTotal(entry);
+      return acc;
+    }, {});
+  }, [activeMembers, effectiveMeals]);
+
+  const dailyTotals = useMemo(
+    () => calculateDailyTotals(selectedDate, effectiveMeals, members),
+    [selectedDate, effectiveMeals, members],
+  );
 
   const handleQuickMemberTotalChange = (memberId: string, nextTotal: number) => {
-    if (!isAdmin) return;
-    const mapped = applyWholeDayMealCount(nextTotal);
-    const entries: DayMealInputItem[] = activeMembers.map((m) => {
-      if (m.id === memberId) {
-        return {
-          memberId: m.id,
-          ...mapped,
-        };
+    if (!isAdmin || savingMeals) return;
+    const saved = savedEntryByMemberId.get(memberId);
+    const savedTotal = saved ? getEntryMealTotal(saved) : 0;
+
+    setDraftState((prev) => {
+      const baseTotals = prev.date === selectedDate ? prev.totals : {};
+      if (nextTotal === savedTotal) {
+        if (!Object.prototype.hasOwnProperty.call(baseTotals, memberId)) {
+          return prev;
+        }
+        const { [memberId]: _removed, ...rest } = baseTotals;
+        return { date: selectedDate, totals: rest };
       }
-      const existing = getEntry(m.id);
       return {
-        memberId: m.id,
-        breakfast: existing.breakfast,
-        lunch: existing.lunch,
-        dinner: existing.dinner,
-        guests: existing.guests,
+        date: selectedDate,
+        totals: {
+          ...baseTotals,
+          [memberId]: nextTotal,
+        },
       };
     });
-    void onSaveDayMeals({
-      date: selectedDate,
-      entries,
-      markComplete: isCompleted,
-    });
+  };
+
+  const handleCompleteOrSaveClick = async () => {
+    if (!isAdmin || savingMeals) return;
+
+    if (hasUnsavedChanges || (!isCompleted && activeMembers.length > 0)) {
+      const entries = buildMergedDayMealEntries(selectedDate, members, meals, draftTotals);
+      if (entries.length === 0) return;
+      try {
+        await onSaveDayMeals({
+          date: selectedDate,
+          entries,
+          markComplete: true,
+        });
+        setDraftState({ date: selectedDate, totals: {} });
+      } catch {
+        // Error banner is handled by App.tsx; preserve local staged edits for retry.
+      }
+      return;
+    }
+
+    await onToggleDayComplete(selectedDate, !isCompleted);
   };
 
   return (
@@ -139,6 +187,14 @@ export function MealsView({
                   className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-[0.06em] bg-slate-800/75 text-slate-400 border border-white/[0.08]"
                 >
                   Pending
+                </span>
+              )}
+              {isAdmin && hasUnsavedChanges && (
+                <span
+                  data-testid="daily-status-unsaved"
+                  className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-[0.06em] bg-amber-500/15 text-amber-300 border border-amber-400/30"
+                >
+                  Unsaved
                 </span>
               )}
             </div>
@@ -201,16 +257,24 @@ export function MealsView({
               <button
                 type="button"
                 disabled={savingMeals}
-                onClick={() => void onToggleDayComplete(selectedDate, !isCompleted)}
+                onClick={() => void handleCompleteOrSaveClick()}
                 data-testid="toggle-day-complete"
                 className={`w-full min-h-[40px] px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
-                  isCompleted
-                    ? 'bg-emerald-500/15 border border-emerald-400/35 text-[#34D399] hover:bg-emerald-500/25'
-                    : 'bg-white/[0.06] border border-white/[0.12] text-slate-200 hover:bg-white/[0.12]'
+                  hasUnsavedChanges
+                    ? 'bg-emerald-500 text-slate-950 border border-emerald-400 hover:bg-emerald-400 shadow-[0_0_20px_rgba(16,185,129,0.22)]'
+                    : isCompleted
+                      ? 'bg-emerald-500/15 border border-emerald-400/35 text-[#34D399] hover:bg-emerald-500/25'
+                      : 'bg-white/[0.06] border border-white/[0.12] text-slate-200 hover:bg-white/[0.12]'
                 }`}
               >
                 <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                {isCompleted ? 'Completed' : 'Mark Complete'}
+                {savingMeals
+                  ? 'Saving...'
+                  : !isCompleted
+                    ? 'Mark Complete'
+                    : hasUnsavedChanges
+                      ? 'Save Meal Counts'
+                      : 'Completed'}
               </button>
             </div>
           </>
@@ -230,8 +294,11 @@ export function MealsView({
 
         <div className="space-y-2.5">
           {activeMembers.map((member) => {
-            const entry = getEntry(member.id);
-            const total = getEntryMealTotal(entry);
+            const savedEntry = savedEntryByMemberId.get(member.id);
+            const savedTotal = savedEntry ? getEntryMealTotal(savedEntry) : 0;
+            const hasDraft = Object.prototype.hasOwnProperty.call(draftTotals, member.id);
+            const total = hasDraft ? draftTotals[member.id] : savedTotal;
+            const isRowDirty = hasDraft && total !== savedTotal;
             const memberSummary = summaryByMemberId.get(member.id);
             const monthMeals = memberSummary?.totalMeals ?? 0;
             const monthMealCost = memberSummary?.mealCost ?? 0;
@@ -240,7 +307,9 @@ export function MealsView({
               <div
                 key={member.id}
                 data-testid={`roster-row-${member.id}`}
-                className="glass-level-1 rounded-2xl p-4"
+                className={`glass-level-1 rounded-2xl p-4 transition-colors ${
+                  isRowDirty ? 'ring-1 ring-amber-400/35' : ''
+                }`}
               >
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">

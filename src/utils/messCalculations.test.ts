@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyDraftDayTotalsToMeals,
   applyWholeDayMealCount,
   buildCalendarMonthGrid,
   buildDateStrip,
   buildFixedBillBatchEntries,
   buildFixedBillBatchFromThreeBoxes,
+  buildMergedDayMealEntries,
   buildMessMonthlyBillBatch,
   calculateAllMemberSummaries,
   calculateDailyTotals,
@@ -750,3 +752,40 @@ test('summarizeMemberFixedBills and paid settlement clear unpaidFixedBillsTotal 
   assert.equal(s3.netBalance, -40);
   assert.equal(s3.status, 'DUE');
 });
+
+test('buildMergedDayMealEntries and applyDraftDayTotalsToMeals stage multi-member edits until batch save', () => {
+  const members = [
+    { id: 'm1', name: 'Rowshon', room: '1A', role: 'super_admin' as const, active: true },
+    { id: 'm2', name: 'Rohan', room: '1B', role: 'member' as const, active: true },
+    { id: 'm3', name: 'Shelim', room: '1C', role: 'member' as const, active: true },
+    { id: 'm4', name: 'Paused', room: '2A', role: 'member' as const, active: false },
+  ];
+  const savedMeals = [
+    { date: '2026-11-29', memberId: 'm1', breakfast: 0, lunch: 1, dinner: 1, guests: 0 }, // 2
+    { date: '2026-11-29', memberId: 'm2', breakfast: 0, lunch: 1, dinner: 1, guests: 0 }, // 2
+    { date: '2026-11-28', memberId: 'm1', breakfast: 1, lunch: 1, dinner: 1, guests: 0 }, // 3 (other day)
+  ];
+
+  // Stage edits for m1 -> 3 meals, m3 -> 4 meals (previously had no entry), leave m2 untouched at 2
+  const draftTotals = { m1: 3, m3: 4 };
+
+  const effectiveMeals = applyDraftDayTotalsToMeals('2026-11-29', members, savedMeals, draftTotals);
+  const liveTotals = calculateDailyTotals('2026-11-29', effectiveMeals, members);
+  assert.equal(liveTotals.total, 9); // 3 + 2 + 4
+  assert.equal(liveTotals.eatingMembers, 3);
+
+  // Saved meals from other dates remain untouched
+  const prevDayTotals = calculateDailyTotals('2026-11-28', effectiveMeals, members);
+  assert.equal(prevDayTotals.total, 3);
+
+  // Batch payload generated for Mark Complete contains all active members with staged + preserved values
+  const batchEntries = buildMergedDayMealEntries('2026-11-29', members, savedMeals, draftTotals);
+  assert.equal(batchEntries.length, 3); // excludes inactive m4
+  assert.deepEqual(batchEntries, [
+    { memberId: 'm1', breakfast: 1, lunch: 1, dinner: 1, guests: 0 },
+    { memberId: 'm2', breakfast: 0, lunch: 1, dinner: 1, guests: 0 },
+    { memberId: 'm3', breakfast: 1, lunch: 1, dinner: 1, guests: 1 },
+  ]);
+  assert.equal(validateDayMealsInput('2026-11-29', batchEntries).valid, true);
+});
+

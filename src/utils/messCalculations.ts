@@ -469,6 +469,66 @@ export function applyWholeDayMealCount(
   return { breakfast: 1, lunch: 1, dinner: 1, guests: count - 3 };
 }
 
+export function buildMergedDayMealEntries(
+  date: string,
+  members: Member[],
+  meals: DailyMealEntry[],
+  draftTotals: Record<string, number>,
+): DayMealInputItem[] {
+  const activeMembers = members.filter((m) => m.active);
+  const byMemberId = new Map<string, DailyMealEntry>();
+  for (const entry of meals) {
+    if (entry.date === date) {
+      byMemberId.set(entry.memberId, entry);
+    }
+  }
+
+  return activeMembers.map((member) => {
+    if (Object.prototype.hasOwnProperty.call(draftTotals, member.id)) {
+      return {
+        memberId: member.id,
+        ...applyWholeDayMealCount(draftTotals[member.id]),
+      };
+    }
+    const existing = byMemberId.get(member.id);
+    return {
+      memberId: member.id,
+      breakfast: existing?.breakfast ?? 0,
+      lunch: existing?.lunch ?? 0,
+      dinner: existing?.dinner ?? 0,
+      guests: existing?.guests ?? 0,
+    };
+  });
+}
+
+export function applyDraftDayTotalsToMeals(
+  date: string,
+  members: Member[],
+  meals: DailyMealEntry[],
+  draftTotals: Record<string, number>,
+): DailyMealEntry[] {
+  const draftMemberIds = Object.keys(draftTotals);
+  if (draftMemberIds.length === 0) {
+    return meals;
+  }
+
+  const activeMemberIds = new Set(members.filter((m) => m.active).map((m) => m.id));
+  const result = meals.filter(
+    (entry) => !(entry.date === date && Object.prototype.hasOwnProperty.call(draftTotals, entry.memberId)),
+  );
+
+  for (const memberId of draftMemberIds) {
+    if (!activeMemberIds.has(memberId)) continue;
+    result.push({
+      date,
+      memberId,
+      ...applyWholeDayMealCount(draftTotals[memberId]),
+    });
+  }
+
+  return result;
+}
+
 export function validateDayMealsInput(
   date: string,
   entries: DayMealInputItem[],
